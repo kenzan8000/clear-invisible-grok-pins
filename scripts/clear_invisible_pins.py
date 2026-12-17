@@ -344,8 +344,12 @@ def write_pins(connection: sqlite3.Connection, pins: list[str]) -> None:
 
 
 def open_readonly(db: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    # mode=ro cannot read a WAL database while Cursor has it open, and the
+    # first query then raises "unable to open database file". A normal
+    # connection reads the WAL. query_only blocks writes.
+    connection = sqlite3.connect(db.resolve(), timeout=5)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
     return connection
 
 
@@ -353,6 +357,8 @@ def gather(databases: list[Path]) -> tuple[dict[str, list[Header]], list[tuple[P
     index: dict[str, list[Header]] = {}
     pin_lists: list[tuple[Path, list[str]]] = []
     for db in databases:
+        if not db.is_file() or db.stat().st_size == 0:
+            continue
         try:
             connection = open_readonly(db)
         except sqlite3.Error as error:
@@ -361,6 +367,9 @@ def gather(databases: list[Path]) -> tuple[dict[str, list[Header]], list[tuple[P
         try:
             load_headers(connection, index)
             pins = load_pins(connection)
+        except sqlite3.Error as error:
+            print(f"{db}: could not read ({error})", file=sys.stderr)
+            continue
         finally:
             connection.close()
         if pins is not None:
